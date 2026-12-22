@@ -19,6 +19,7 @@ public class TabletopRpg implements ModInitializer {
 
 		// Registra os handlers de interação (ataque, uso de bloco/item/entidade)
 		PlayerControlHandler.register();
+		CombatActionHandler.register();
 
 		// Registra as regras de dano da sessão (jogadores e mobs imunes a dano físico)
         DamageControlHandler.register();

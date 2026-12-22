@@ -1086,6 +1086,10 @@ public final class CombatController {
     }
 
     /** Remove a âncora do jogador (fim do turno). */
+    public static BlockPos getPlayerAnchor(UUID playerUuid) {
+        return playerUuid == null ? null : playerAnchors.get(playerUuid);
+    }
+
     public static void clearPlayerAnchor(UUID playerUuid) {
         playerAnchors.remove(playerUuid);
     }

@@ -128,7 +128,7 @@ public final class InitiativeCommands {
             return;
         }
         TRACKER.end();
-        TurnManager.reset();
+        TurnManager.resetWithHotbars(server);
         server.getPlayerList().broadcastSystemMessage(
                 Component.translatable("message.tabletoprpg.initiative.ended_by_mode"), false);
         InitiativeSync.sendAll(server);
@@ -176,7 +176,7 @@ public final class InitiativeCommands {
             return 0;
         }
         TRACKER.end();
-        TurnManager.reset();
+        TurnManager.resetWithHotbars(ctx.getSource().getServer());
         broadcast(ctx, Component.translatable("message.tabletoprpg.initiative.ended"));
         return 1;
     }

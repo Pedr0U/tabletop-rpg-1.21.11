@@ -6,6 +6,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.util.ARGB;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 
@@ -39,7 +41,21 @@ public final class AuraRenderer {
 
     public static void register() {
         WorldRenderEvents.AFTER_ENTITIES.register(context -> {
-            // No modo FREE a aura nao e desenhada (so o desenho; o limite do servidor nao muda).
+            ClientLevel level = Minecraft.getInstance().level;
+            if (level == null) {
+                return;
+            }
+
+            // Circulo de alcance de ataque (segue o jogador): vermelho=distancia, roxo=magia.
+            if (TabletopRpgClient.isCombatMode()) {
+                try {
+                    drawAttackRange(level);
+                } catch (Throwable t) {
+                    TabletopRpgClient.LOGGER.error("[TabletopRPG] AuraRenderer: falha ao desenhar alcance de ataque", t);
+                }
+            }
+
+            // No modo FREE a aura azul de movimento nao e desenhada.
             if (TabletopRpgClient.isFreeMode()) {
                 return;
             }
@@ -50,10 +66,6 @@ public final class AuraRenderer {
             if (auras.size() != lastLoggedCount) {
                 lastLoggedCount = auras.size();
                 TabletopRpgClient.LOGGER.info("[TabletopRPG] AuraRenderer: renderizando {} aura(s): {}", auras.size(), auras);
-            }
-            ClientLevel level = Minecraft.getInstance().level;
-            if (level == null) {
-                return;
             }
             // Azul semi-transparente (ARGB).
             int color = ARGB.colorFromFloat(0.9F, 0.3F, 0.6F, 1.0F);
@@ -67,16 +79,43 @@ public final class AuraRenderer {
         });
     }
 
+    private static void drawAttackRange(ClientLevel level) {
+        Minecraft client = Minecraft.getInstance();
+        Player player = client.player;
+        if (player == null) return;
+        ItemStack stack = player.getMainHandItem();
+        boolean melee = com.pedro.tabletoprpg.item.ModItems.isMeleeAttack(stack);
+        boolean ranged = com.pedro.tabletoprpg.item.ModItems.isRangedAttack(stack);
+        boolean magic = com.pedro.tabletoprpg.item.ModItems.isMagicAttack(stack);
+        if (!melee && !ranged && !magic) return;
+
+        double radius;
+        int color;
+        if (melee) {
+            // Corpo a corpo: apenas os 8 blocos ao redor (~1.6 bloco de raio).
+            radius = 1.6D;
+            color = ARGB.colorFromFloat(0.9F, 1.0F, 0.25F, 0.25F);   // vermelho
+        } else {
+            radius = TabletopRpgClient.hoverMaxDistance;
+            if (radius <= 0) return;
+            color = magic
+                    ? ARGB.colorFromFloat(0.9F, 0.75F, 0.25F, 1.0F)   // roxo
+                    : ARGB.colorFromFloat(0.9F, 1.0F, 1.0F, 0.25F);   // amarelo
+        }
+        drawCircle(level, player.getX(), player.getZ(), radius, color);
+    }
+
     /**
      * Desenha o círculo da aura como segmentos de linha, amostrando a altura
      * do terreno em cada vértice. 60 segmentos (~1.5 bloco cada para raio 15)
      * deixam o círculo suave mesmo em relevo.
      */
     private static void drawAura(ClientLevel level, RpgNetworking.AuraStatePayload.AuraData aura, int color) {
+        drawCircle(level, aura.x(), aura.z(), aura.radius(), color);
+    }
+
+    private static void drawCircle(ClientLevel level, double cx, double cz, double r, int color) {
         int segments = 60;
-        double cx = aura.x();
-        double cz = aura.z();
-        double r = aura.radius();
         double prevX = cx + r;
         double prevZ = cz;
         double prevY = groundY(level, prevX, prevZ);
@@ -85,10 +124,6 @@ public final class AuraRenderer {
             double x = cx + r * Math.cos(angle);
             double z = cz + r * Math.sin(angle);
             double y = groundY(level, x, z);
-            // persistForMillis: o collector de gizmos NUNCA é limpo (só remove
-            // expirados). Sem expiração, a lista cresceria 1 gizmo por frame.
-            // Com 200ms, os gizmos são re-adicionados a cada frame e os antigos
-            // expiram sozinhos (lista fica limitada).
             Gizmos.line(new Vec3(prevX, prevY, prevZ), new Vec3(x, y, z), color, 2.0F).persistForMillis(200);
             prevX = x;
             prevY = y;

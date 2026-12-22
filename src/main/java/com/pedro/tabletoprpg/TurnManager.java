@@ -57,6 +57,8 @@ public final class TurnManager {
     public static void onTurnGiven(ServerPlayer player) {
         clearPending();
         CombatController.clearActiveMobAnchor();
+        CombatActionManager.beginTurn(player.getUUID());
+        CombatActionManager.equipCombatHotbar(player);
         position = InitiativeCommands.indexOf(player.getName().getString(), false);
         startVersion = InitiativeCommands.version();
     }
@@ -67,6 +69,13 @@ public final class TurnManager {
         startVersion = -1;
         clearPending();
         CombatController.clearActiveMobAnchor();
+        CombatActionManager.clearTurn();
+    }
+
+    /** Limpa turno e restaura hotbars de combate (usado em fim de iniciativa/modo). */
+    public static void resetWithHotbars(MinecraftServer server) {
+        reset();
+        CombatActionManager.resetAll(server);
     }
 
     /**
@@ -90,6 +99,7 @@ public final class TurnManager {
         SessionManager.clearActivePlayer();
         if (prevUuid != null) {
             CombatController.clearPlayerAnchor(prevUuid);
+            CombatActionManager.restoreHotbar(server, prevUuid);
         }
         reset();
 
@@ -177,6 +187,7 @@ public final class TurnManager {
             position = index;
             startVersion = InitiativeCommands.version();
             SessionManager.setActivePlayer(master);
+            CombatActionManager.beginTurn(master.getUUID());
             CombatController.beginMobTurn();
             setupMobTurnAura(server, entry);
             server.getPlayerList().broadcastSystemMessage(Component.translatable(
@@ -192,7 +203,9 @@ public final class TurnManager {
         position = index;
         startVersion = InitiativeCommands.version();
         SessionManager.setActivePlayer(player);
+        CombatActionManager.beginTurn(player.getUUID());
         CombatController.setPlayerAnchor(player);
+        CombatActionManager.equipCombatHotbar(player);
         server.getPlayerList().broadcastSystemMessage(
                 Component.translatable("message.tabletoprpg.turn_granted", player.getName().getString()), false);
         player.sendSystemMessage(Component.translatable("message.tabletoprpg.turn_your_turn"));

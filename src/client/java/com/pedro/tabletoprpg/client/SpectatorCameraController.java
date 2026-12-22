@@ -251,6 +251,7 @@ public final class SpectatorCameraController {
         // e travado pelo servidor, entao esta e a unica forma de ligar o
         // carrossel de cliques e os modos de câmera para ele.
         TabletopRpgClient.locked = masterSpectator;
+        TabletopRpgClient.spectatorControls = masterSpectator || TabletopRpgClient.spectatorControls;
         client.player.displayClientMessage(
                 Component.translatable("message.tabletoprpg.camera_spectator", masterSpectator ? "ON" : "OFF"), true);
         TabletopRpgClient.LOGGER.info("[TabletopRPG-Client] Camera de espectador do Mestre: {}",

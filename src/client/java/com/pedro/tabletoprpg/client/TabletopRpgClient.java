@@ -16,6 +16,7 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
@@ -80,6 +81,9 @@ public class TabletopRpgClient implements ClientModInitializer {
      * {@link RpgNetworking.PlayerLockPayload}.
      */
     public static volatile boolean locked = false;
+
+    /** Quando travado, os controles de espectador (carrossel/camera) estao liberados? */
+    public static volatile boolean spectatorControls = true;
 
     /**
      * Modo de jogo da sessao, como <b>ordinal</b> de
@@ -746,7 +750,9 @@ public class TabletopRpgClient implements ClientModInitializer {
                 // Mestre nunca e travado pelo servidor, entao a segunda parte
                 // e o que mantem a camera dele ligada quando o servidor
                 // reenvia o estado (troca de modo, troca de turno).
-                locked = payload.locked() || SpectatorCameraController.isMasterSpectator();
+                boolean masterSpec = SpectatorCameraController.isMasterSpectator();
+                locked = payload.locked() || masterSpec;
+                spectatorControls = masterSpec || (payload.locked() && payload.spectatorControls());
                 // Indice invalido cai em Livre: e' o unico modo em que nada
                 // fica travado, entao e' o fallback que menos prende o jogador.
                 int ordinal = payload.modeOrdinal();
@@ -761,7 +767,7 @@ public class TabletopRpgClient implements ClientModInitializer {
                 }
                 // Log diagnostico (08/10/2026): o repro do carrossel precisa mostrar
                 // em que estado (travado/modo) o cliente ficou ao voltar ao servidor.
-                LOGGER.info("[TabletopRPG-Client] Lock recebido: locked={} modo={}.", locked, gameModeOrdinal);
+                LOGGER.info("[TabletopRPG-Client] Lock recebido: locked={} modo={} spec={}.", locked, gameModeOrdinal, spectatorControls);
             });
         });
 
@@ -861,6 +867,14 @@ public class TabletopRpgClient implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(RpgNetworking.HoverConfigPayload.TYPE, (payload, context) -> {
             context.client().execute(() -> {
                 hoverMaxDistance = payload.maxDistance();
+            });
+        });
+
+        // HUD de ataque: clique no alvo abre a lista de opcoes (itens ou magias).
+        ClientPlayNetworking.registerGlobalReceiver(RpgNetworking.AttackHudOpenPayload.TYPE, (payload, context) -> {
+            context.client().execute(() -> {
+                context.client().setScreen(new AttackHudScreen(payload.kind(), payload.targetEntityId(),
+                        payload.targetName(), payload.options()));
             });
         });
 
@@ -995,84 +1009,83 @@ public class TabletopRpgClient implements ClientModInitializer {
         ClientPlayNetworking.send(new RpgNetworking.OpenChestRequestPayload());
     }
 
+    public enum AttackRangeMode { NONE, MELEE, RANGED, MAGIC }
+
+    public static AttackRangeMode getHeldAttackMode(Player player) {
+        if (player == null) return AttackRangeMode.NONE;
+        var stack = player.getMainHandItem();
+        if (ModItems.isMeleeAttack(stack)) return AttackRangeMode.MELEE;
+        if (ModItems.isRangedAttack(stack)) return AttackRangeMode.RANGED;
+        if (ModItems.isMagicAttack(stack)) return AttackRangeMode.MAGIC;
+        return AttackRangeMode.NONE;
+    }
+
+    public static double getAttackRangeForMode(AttackRangeMode mode) {
+        return switch (mode) {
+            case MELEE -> 1.6D;
+            case RANGED, MAGIC -> Math.max(0, hoverMaxDistance);
+            case NONE -> 0.0D;
+        };
+    }
+
     /**
-     * Detecta a entidade sob o crosshair (raycast a partir da câmera) e envia
-     * o hover ao servidor. O envio acontece imediatamente quando a entidade
-     * muda (sem delay perceptível) e a cada 20 ticks como refresh para renovar
-     * o destaque. O alcance vem da própria ficha no servidor; mestre e jogador
-     * sem ficha recebem zero e não têm destaque.
+     * Detecta a entidade sob o crosshair e envia hover ao servidor.
+     * Em combate com item de ataque, o glow local usa o alcance do ataque:
+     * melee adjacente; ranged/magic = deslocamento (hoverMaxDistance).
      */
-    private static void tickHover(Minecraft client) {
-        if (client.getConnection() == null || client.level == null || client.player == null) {
-            return; // não está em um mundo (menu/loading) -> não pode enviar pacotes
+    /**
+     * Entidade sob a mira usando o alcance do item de combate, sem efeitos
+     * colaterais. Tambem usado no clique: o hover e enviado ao servidor antes
+     * do pedido do HUD para que a validacao de alvo nao dependa do tick anterior.
+     */
+    public static int findHoveredAttackEntityId(Minecraft client) {
+        if (client.level == null || client.player == null) {
+            return -1;
         }
-        // Mestre e jogador sem ficha recebem alcance zero: limpa qualquer
-        // destaque anterior e não entra no raycast.
-        if (isMaster || hoverMaxDistance <= 0) {
-            if (lastHoveredId != -1) {
-                lastHoveredId = -1;
-                ClientPlayNetworking.send(new RpgNetworking.HoverPayload(-1));
-            }
-            return;
+        AttackRangeMode attackMode = getHeldAttackMode(client.player);
+        double attackRange = getAttackRangeForMode(attackMode);
+        boolean hasAttackItem = attackMode != AttackRangeMode.NONE;
+
+        if (!isCombatMode() || SpectatorCameraController.isActive()
+                || holdsThreatSheet(client.player) || isMaster) {
+            return -1;
         }
-        // O hover (contorno de mira) so existe no modo COMBATE (PARTE 3): nos
-        // modos Livre e Investigacao nao ha destaque de entidade. O envio para
-        // fora do combate parava, mas o contorno ja desenhado ficaria na tela
-        // ate o proximo clique: por isso o hover anterior e limpo (-1) aqui.
-        if (!isCombatMode()) {
-            if (lastHoveredId != -1) {
-                lastHoveredId = -1;
-                ClientPlayNetworking.send(new RpgNetworking.HoverPayload(-1));
-            }
-            return;
+
+        double maxDist = hasAttackItem ? attackRange : hoverMaxDistance;
+        if (maxDist <= 0) {
+            return -1;
         }
-        // No modo espectador o highlight (Glowing) é desnecessário: limpa o
-        // hover anterior (envia -1) e não envia novos (feedback do usuário).
-        if (SpectatorCameraController.isActive()) {
-            if (lastHoveredId != -1) {
-                lastHoveredId = -1;
-                ClientPlayNetworking.send(new RpgNetworking.HoverPayload(-1));
-            }
-            return;
-        }
-        // Com uma Ficha de Ameaca na mao, o contorno de MIRA some: o destaque
-        // passa a ser o mob vinculado a ficha (subtask do Bug C). Sem esta guarda,
-        // os dois contornos apareceriam juntos e nao daria para saber qual e qual.
-        if (holdsThreatSheet(client.player)) {
-            if (lastHoveredId != -1) {
-                lastHoveredId = -1;
-                ClientPlayNetworking.send(new RpgNetworking.HoverPayload(-1));
-            }
-            return;
-        }
-        hoverTickCounter++;
 
         Camera camera = client.gameRenderer.getMainCamera();
         Vec3 start = camera.position();
         Vec3 look = new Vec3(camera.forwardVector());
-        double maxDist = hoverMaxDistance;
-        Vec3 end = start.add(look.scale(maxDist));
-        // Caixa do raycast a partir da CÂMERA (não do corpo do jogador): sem
-        // isso, ao espectar outro alvo à distância (FASE 2) o highlight não
-        // funcionaria, pois a caixa ficava ancorada no jogador congelado.
+        Vec3 end = start.add(look.scale(Math.max(maxDist, 24.0D)));
         AABB box = new AABB(start, end).inflate(1.0);
         EntityHitResult hit = ProjectileUtil.getEntityHitResult(client.player, start, end, box,
-                e -> e instanceof LivingEntity && e != client.player, maxDist * maxDist);
+                e -> e instanceof LivingEntity && e != client.player, Math.max(maxDist, 24.0D) * Math.max(maxDist, 24.0D));
 
-        // Linha de visão: a entidade só é destacada se NENHUM bloco estiver entre a
-        // câmera e ele (nada de highlight através de paredes). O raycast de
-        // blocos vai até o ponto atingido na entidade; se um bloco estiver no
-        // caminho, a entidade está atrás de uma parede e não é destacada.
-        int hoveredId = -1;
-        if (hit != null) {
-            Vec3 hitPoint = hit.getLocation();
-            BlockHitResult blockHit = client.level.clip(new ClipContext(
-                    start, hitPoint, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, client.player));
-            if (blockHit.getType() == HitResult.Type.MISS) {
-                hoveredId = hit.getEntity().getId();
-            }
+        if (hit == null) {
+            return -1;
         }
+        Vec3 hitPoint = hit.getLocation();
+        BlockHitResult blockHit = client.level.clip(new ClipContext(
+                start, hitPoint, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, client.player));
+        if (blockHit.getType() != HitResult.Type.MISS) {
+            return -1;
+        }
+        Entity target = hit.getEntity();
+        double dx = client.player.getX() - target.getX();
+        double dz = client.player.getZ() - target.getZ();
+        double distToTarget = Math.sqrt(dx * dx + dz * dz);
+        return distToTarget <= maxDist + 0.001D ? target.getId() : -1;
+    }
 
+    private static void tickHover(Minecraft client) {
+        if (client.getConnection() == null || client.level == null || client.player == null) {
+            return;
+        }
+        int hoveredId = findHoveredAttackEntityId(client);
+        hoverTickCounter++;
         if (hoveredId != lastHoveredId || hoverTickCounter % 20 == 0) {
             lastHoveredId = hoveredId;
             ClientPlayNetworking.send(new RpgNetworking.HoverPayload(hoveredId));

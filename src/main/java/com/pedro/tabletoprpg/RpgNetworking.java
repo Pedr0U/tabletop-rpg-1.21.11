@@ -393,17 +393,23 @@ public final class RpgNetworking {
      * para nao acoplar este payload ao {@code SessionManager.GameMode}: assim o
      * cliente valida o indice e cai em um valor seguro, em vez de lancar.
      */
-    public record PlayerLockPayload(boolean locked, int modeOrdinal) implements CustomPacketPayload {
+    public record PlayerLockPayload(boolean locked, int modeOrdinal, boolean spectatorControls) implements CustomPacketPayload {
         public static final Type<PlayerLockPayload> TYPE = new Type<>(TabletopRpg.id("player_lock"));
         public static final StreamCodec<FriendlyByteBuf, PlayerLockPayload> STREAM_CODEC = StreamCodec.composite(
                 ByteBufCodecs.BOOL, PlayerLockPayload::locked,
                 ByteBufCodecs.VAR_INT, PlayerLockPayload::modeOrdinal,
+                ByteBufCodecs.BOOL, PlayerLockPayload::spectatorControls,
                 PlayerLockPayload::new
         );
 
         /** Atalho: monta o payload com o modo de sessão atual. */
         public static PlayerLockPayload of(boolean locked, SessionManager.GameMode mode) {
-            return new PlayerLockPayload(locked, mode == null ? 0 : mode.ordinal());
+            return new PlayerLockPayload(locked, mode == null ? 0 : mode.ordinal(), true);
+        }
+
+        /** Lock com controle explicito dos controles de espectador. */
+        public static PlayerLockPayload of(boolean locked, SessionManager.GameMode mode, boolean spectatorControls) {
+            return new PlayerLockPayload(locked, mode == null ? 0 : mode.ordinal(), spectatorControls);
         }
 
         @Override
@@ -562,6 +568,58 @@ public final class RpgNetworking {
         public static final StreamCodec<FriendlyByteBuf, HoverConfigPayload> STREAM_CODEC = StreamCodec.composite(
                 ByteBufCodecs.VAR_INT, HoverConfigPayload::maxDistance,
                 HoverConfigPayload::new
+        );
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * Servidor -> Cliente: abre o HUD de ataque com as opcoes (itens ou magias)
+     * da ficha do jogador. kind: 0=melee, 1=ranged, 2=magic.
+     */
+    public record AttackHudOpenPayload(int kind, int targetEntityId, String targetName, java.util.List<String> options)
+            implements CustomPacketPayload {
+        public static final Type<AttackHudOpenPayload> TYPE = new Type<>(TabletopRpg.id("attack_hud_open"));
+        public static final StreamCodec<FriendlyByteBuf, AttackHudOpenPayload> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, AttackHudOpenPayload::kind,
+                ByteBufCodecs.VAR_INT, AttackHudOpenPayload::targetEntityId,
+                ByteBufCodecs.stringUtf8(64), AttackHudOpenPayload::targetName,
+                ByteBufCodecs.stringUtf8(80).apply(ByteBufCodecs.list()), AttackHudOpenPayload::options,
+                AttackHudOpenPayload::new
+        );
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** Cliente -> Servidor: pedido para abrir o HUD de ataque no alvo mirado. */
+    public record AttackHudRequestPayload(int kind, int targetEntityId) implements CustomPacketPayload {
+        public static final Type<AttackHudRequestPayload> TYPE = new Type<>(TabletopRpg.id("attack_hud_request"));
+        public static final StreamCodec<FriendlyByteBuf, AttackHudRequestPayload> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, AttackHudRequestPayload::kind,
+                ByteBufCodecs.VAR_INT, AttackHudRequestPayload::targetEntityId,
+                AttackHudRequestPayload::new
+        );
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** Cliente -> Servidor: confirmacao do HUD de ataque (indice da opcao escolhida). */
+    public record AttackHudUsePayload(int kind, int targetEntityId, int optionIndex) implements CustomPacketPayload {
+        public static final Type<AttackHudUsePayload> TYPE = new Type<>(TabletopRpg.id("attack_hud_use"));
+        public static final StreamCodec<FriendlyByteBuf, AttackHudUsePayload> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, AttackHudUsePayload::kind,
+                ByteBufCodecs.VAR_INT, AttackHudUsePayload::targetEntityId,
+                ByteBufCodecs.VAR_INT, AttackHudUsePayload::optionIndex,
+                AttackHudUsePayload::new
         );
 
         @Override
@@ -1827,6 +1885,9 @@ public final class RpgNetworking {
         PayloadTypeRegistry.playS2C().register(AuraStatePayload.TYPE, AuraStatePayload.STREAM_CODEC);
         PayloadTypeRegistry.playC2S().register(HoverPayload.TYPE, HoverPayload.STREAM_CODEC);
         PayloadTypeRegistry.playS2C().register(HoverConfigPayload.TYPE, HoverConfigPayload.STREAM_CODEC);
+        PayloadTypeRegistry.playS2C().register(AttackHudOpenPayload.TYPE, AttackHudOpenPayload.STREAM_CODEC);
+        PayloadTypeRegistry.playC2S().register(AttackHudUsePayload.TYPE, AttackHudUsePayload.STREAM_CODEC);
+        PayloadTypeRegistry.playC2S().register(AttackHudRequestPayload.TYPE, AttackHudRequestPayload.STREAM_CODEC);
         PayloadTypeRegistry.playC2S().register(BlockBreakSettingPayload.TYPE, BlockBreakSettingPayload.STREAM_CODEC);
         PayloadTypeRegistry.playC2S().register(BlockBreakSettingQueryPayload.TYPE, BlockBreakSettingQueryPayload.STREAM_CODEC);
         PayloadTypeRegistry.playS2C().register(BlockBreakSettingStatePayload.TYPE, BlockBreakSettingStatePayload.STREAM_CODEC);
@@ -2242,6 +2303,21 @@ public final class RpgNetworking {
             } else {
                 CombatController.clearHoveredEntity(player.getUUID());
             }
+        });
+
+        // Pedido do HUD: o cliente detecta o clique no alvo mesmo fora do alcance vanilla.
+        ServerPlayNetworking.registerGlobalReceiver(AttackHudRequestPayload.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            context.server().execute(() -> CombatActionHandler.requestAttackHud(
+                    player, payload.kind(), payload.targetEntityId()));
+        });
+
+        // Confirmacao do HUD de ataque: o cliente so envia a opcao escolhida;
+        // toda validacao (turno, alcance, acao e alvo) acontece no servidor.
+        ServerPlayNetworking.registerGlobalReceiver(AttackHudUsePayload.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            context.server().execute(() -> CombatActionHandler.confirmHudAttack(
+                    player, payload.kind(), payload.targetEntityId(), payload.optionIndex()));
         });
 
         // ------------------------------------------------------------------
@@ -4015,12 +4091,16 @@ public final class RpgNetworking {
         MinecraftServer server = player.level() == null ? null : player.level().getServer();
         SessionStore store = server == null ? null : SessionStore.get(server);
         boolean outsideSession = store != null && store.isActive() && !SessionManager.isMaster(player) && !store.isMember(player.getUUID());
-        boolean lock = !SessionManager.canPlayerAct(player) || outsideSession;
+        boolean combatAwaiting = CombatActionManager.isAwaitingResolution(player.getUUID());
+        boolean combatMoveLocked = CombatActionManager.isMovementLockedAfterAction(player.getUUID());
+        boolean lock = !SessionManager.canPlayerAct(player) || outsideSession || combatAwaiting || combatMoveLocked;
+        // Pos-acao apos sair do bloco inicial: imovel, sem carrossel/camera de espectador.
+        boolean spectatorControls = !combatMoveLocked;
         // Log diagnostico (08/10/2026): registra trava, modo e papel a cada envio,
         // para o repro do carrossel mostrar em que estado o cliente entrou ao voltar.
-        TabletopRpg.LOGGER.info("[TabletopRPG] sendLockToPlayer para {}: locked={} modo={} mestre={}",
-                player.getName().getString(), lock, SessionManager.getMode(), SessionManager.isMaster(player));
-        ServerPlayNetworking.send(player, PlayerLockPayload.of(lock, SessionManager.getMode()));
+        TabletopRpg.LOGGER.info("[TabletopRPG] sendLockToPlayer para {}: locked={} modo={} mestre={} spec={}",
+                player.getName().getString(), lock, SessionManager.getMode(), SessionManager.isMaster(player), spectatorControls);
+        ServerPlayNetworking.send(player, PlayerLockPayload.of(lock, SessionManager.getMode(), spectatorControls));
     }
 
     /**

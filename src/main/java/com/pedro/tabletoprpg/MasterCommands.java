@@ -163,6 +163,19 @@ public class MasterCommands {
                         .suggests(MasterCommands::suggestSkills)
                         .executes(MasterCommands::rollOrSkill)))
 
+                // Combate por itens (interno/UI): cast de magia e decisao do mestre.
+                .then(Commands.literal("combat")
+                    .then(Commands.literal("cast")
+                        .then(Commands.argument("targetId", IntegerArgumentType.integer(0))
+                            .then(Commands.argument("spellIndex", IntegerArgumentType.integer(0))
+                                .executes(MasterCommands::combatCastSpell))))
+                    .then(Commands.literal("resolve")
+                        .then(Commands.argument("attacker", StringArgumentType.word())
+                            .then(Commands.literal("hit")
+                                .executes(ctx -> combatResolve(ctx, true)))
+                            .then(Commands.literal("miss")
+                                .executes(ctx -> combatResolve(ctx, false))))))
+
                 // /rpg openroll <formula>  (só o mestre) -> rolagem pública para todos
                 .then(Commands.literal("openroll")
                     .executes(ctx -> openRoll(ctx, "d20"))
@@ -417,7 +430,7 @@ public class MasterCommands {
         InitiativeCommands.onModeChanged(ctx.getSource().getServer(), mode);
         SessionManager.setMode(mode);
         // Sem iniciativa ativa nao ha cursor de turno para manter.
-        TurnManager.reset();
+        TurnManager.resetWithHotbars(ctx.getSource().getServer());
         if (mode == SessionManager.GameMode.FREE) {
             // Fim do encontro: limpa seleção, âncoras e monstros controlados.
             CombatController.reset(ctx.getSource().getServer());
@@ -441,6 +454,11 @@ public class MasterCommands {
         }
         ServerPlayer target = server.getPlayerList().getPlayerByName(name);
         if (target != null) {
+            UUID prevUuid = SessionManager.getActivePlayerUuid();
+            if (prevUuid != null && !prevUuid.equals(target.getUUID())) {
+                CombatController.clearPlayerAnchor(prevUuid);
+                CombatActionManager.restoreHotbar(server, prevUuid);
+            }
             SessionManager.setActivePlayer(target);
             // Âncora do jogador ativo: onde ele começou o turno (limite da aura).
             CombatController.setPlayerAnchor(target);
@@ -461,6 +479,11 @@ public class MasterCommands {
         for (int i = 0; i < entries.size(); i++) {
             InitiativeTracker.Entry entry = entries.get(i);
             if (entry.mob() && entry.name().equals(name)) {
+                UUID prevUuid = SessionManager.getActivePlayerUuid();
+                if (prevUuid != null) {
+                    CombatController.clearPlayerAnchor(prevUuid);
+                    CombatActionManager.restoreHotbar(server, prevUuid);
+                }
                 TurnManager.grant(server, i);
                 refreshChatMenu(ctx);
                 return 1;
@@ -519,6 +542,7 @@ public class MasterCommands {
         SessionManager.clearActivePlayer();
         if (prevUuid != null) {
             CombatController.clearPlayerAnchor(prevUuid);
+            CombatActionManager.restoreHotbar(ctx.getSource().getServer(), prevUuid);
         }
         // Turno revogado a mao: o cursor da iniciativa nao vale mais.
         TurnManager.reset();
@@ -722,7 +746,7 @@ public class MasterCommands {
             CombatController.reset(server);
             RpgNetworking.sendAuraStateToAll(server);
             RpgNetworking.sendSpectatorTargetsToAll(server);
-            TurnManager.reset();
+            TurnManager.resetWithHotbars(server);
             SessionManager.clearActivePlayer();
             SessionStore.applyToServer(server);
             broadcast(ctx, "Session " + active + " stopped.");
@@ -1595,6 +1619,11 @@ public class MasterCommands {
         SheetData sheet = SessionManager.getSheet(player.getUUID());
         int attrValue = sheet.attributeValue(pericia.attributeId());
         PericiaRoll roll = periciaTotal(player, pericia);
+        // Critico de combate: pericia usa d20, entao 20 natural marca critico.
+        if (roll.die() == 20) {
+            CombatActionManager.markCriticalRoll(player.getUUID());
+            CombatActionHandler.showCritTitle(player);
+        }
         long total = roll.total();
         int die = roll.die();
         String attrLabel = SheetModelHolder.current().attributeLabel(pericia.attributeId());
@@ -1794,6 +1823,30 @@ public class MasterCommands {
     }
 
     /** Rolagem pública (só o mestre): todos veem. */
+
+    private static int combatCastSpell(CommandContext<CommandSourceStack> ctx) {
+        try {
+            ServerPlayer player = ctx.getSource().getPlayerOrException();
+            int targetId = IntegerArgumentType.getInteger(ctx, "targetId");
+            int spellIndex = IntegerArgumentType.getInteger(ctx, "spellIndex");
+            return CombatActionHandler.castSpellCommand(player, targetId, spellIndex);
+        } catch (Exception e) {
+            ctx.getSource().sendFailure(Component.literal("Combat cast failed."));
+            return 0;
+        }
+    }
+
+    private static int combatResolve(CommandContext<CommandSourceStack> ctx, boolean hit) {
+        try {
+            ServerPlayer master = ctx.getSource().getPlayerOrException();
+            String raw = StringArgumentType.getString(ctx, "attacker");
+            UUID attackerUuid = UUID.fromString(raw);
+            return CombatActionHandler.resolvePendingCommand(master, attackerUuid, hit);
+        } catch (Exception e) {
+            ctx.getSource().sendFailure(Component.literal("Combat resolve failed."));
+            return 0;
+        }
+    }
     private static int openRoll(CommandContext<CommandSourceStack> ctx, String rawFormula) {
         if (!verifyMasterPermission(ctx)) return 0;
 
@@ -2359,6 +2412,13 @@ public class MasterCommands {
         // RANDOM e a unica fonte de aleatoriedade do comando: o cliente nao
         // pode prever a rolagem.
         outcome = DiceFormula.parse(formula).evaluate(sides -> RANDOM.nextInt(sides) + 1);
+        // Critico de combate: 20 natural em d20, ou roll explicitamente critico (ex.: cN).
+        if (hasNaturalD20Crit(outcome) || outcome.critical()) {
+            CombatActionManager.markCriticalRoll(player.getUUID());
+            // Feedback imediato na tela: o usuario pediu que o CRIT apareca no
+            // momento da rolagem, nao somente quando o mestre resolver o ataque.
+            CombatActionHandler.showCritTitle(player);
+        }
         return formulaMessage(player.getName().getString(), outcome);
     }
 
@@ -2387,6 +2447,38 @@ public class MasterCommands {
      * carrega o dele; no primeiro termo não existe separador, então o sinal é
      * posto aqui. Sem isso o chat mostraria "d8 [5] - -1".
      */
+
+    /** Critico natural: qualquer d20 que tenha tirado 20 (ignora os descartados quando houver keep/drop). */
+    private static boolean hasNaturalD20Crit(DiceFormula.Outcome outcome) {
+        for (DiceFormula.Part part : outcome.parts()) {
+            // Critico natural so faz sentido para d20 (ataque/pericia). O label vem como "d20", "1d20" etc.
+            String label = part.label() == null ? "" : part.label().toLowerCase(java.util.Locale.ROOT);
+            boolean isD20 = label.matches(".*(^|[^0-9])d20([^0-9].*)?") || label.matches(".*d20$");
+            if (!isD20) continue;
+            for (DiceFormula.Face face : part.faces()) {
+                if (face.discarded()) continue;
+                if (isNaturalTwenty(face.text())) return true;
+            }
+            for (DiceFormula.Round round : part.rounds()) {
+                for (DiceFormula.Face face : round.faces()) {
+                    if (face.discarded()) continue;
+                    if (isNaturalTwenty(face.text())) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNaturalTwenty(String text) {
+        if (text == null) return false;
+        String digits = text.replaceAll("[^0-9-]", "");
+        if (digits.isEmpty()) return false;
+        try {
+            return Integer.parseInt(digits) == 20;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
     private static void appendRollTerm(StringBuilder joined, int sign, String text) {
         if (joined.isEmpty()) {
             joined.append(sign < 0 ? "-" : "").append(text);

@@ -2,6 +2,7 @@ package com.pedro.tabletoprpg.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.pedro.tabletoprpg.CombatActionManager;
 import com.pedro.tabletoprpg.CombatController;
 import com.pedro.tabletoprpg.DamageControlHandler;
 import com.pedro.tabletoprpg.MasterCommands;
@@ -49,7 +50,9 @@ public abstract class ServerGamePacketListenerImplMixin {
 
     @Inject(method = "handleMovePlayer", at = @At("HEAD"), cancellable = true)
     private void tabletopRpg$cancelMoveIfLocked(ServerboundMovePlayerPacket packet, CallbackInfo ci) {
-        if (!SessionManager.canPlayerAct(this.player)) {
+        if (!SessionManager.canPlayerAct(this.player)
+                || CombatActionManager.isAwaitingResolution(this.player.getUUID())
+                || CombatActionManager.isMovementLockedAfterAction(this.player.getUUID())) {
             // Ignora o pacote (nada de posição/rotação é atualizado no servidor,
             // então o cliente é corrigido de volta na posição travada no próximo
             // pacote de sincronização).

@@ -123,6 +123,20 @@ public final class ModItems {
     public static final ResourceKey<Item> THREAT_SHEET_KEY =
             ResourceKey.create(Registries.ITEM, TabletopRpg.id("threat_sheet"));
 
+    /**
+     * Itens de ataque do combate (16/12/2026). Os sprites sao emprestados do
+     * vanilla por enquanto: espada de pedra, arco e carga de fogo. Trocar o visual
+     * depois e so editar o JSON do modelo, sem tocar no codigo.
+     */
+    public static final ResourceKey<Item> MELEE_ATTACK_KEY =
+            ResourceKey.create(Registries.ITEM, TabletopRpg.id("melee_attack"));
+
+    public static final ResourceKey<Item> RANGED_ATTACK_KEY =
+            ResourceKey.create(Registries.ITEM, TabletopRpg.id("ranged_attack"));
+
+    public static final ResourceKey<Item> MAGIC_ATTACK_KEY =
+            ResourceKey.create(Registries.ITEM, TabletopRpg.id("magic_attack"));
+
     /** Chaves dentro do {@code CUSTOM_DATA} do item. */
     private static final String NBT_PRESET = "preset";
     private static final String NBT_FORMULA = "formula";
@@ -150,6 +164,12 @@ public final class ModItems {
     private static Item rollPreset;
 
     private static Item threatSheet;
+
+    private static Item meleeAttack;
+
+    private static Item rangedAttack;
+
+    private static Item magicAttack;
 
     private ModItems() {
     }
@@ -249,6 +269,16 @@ public final class ModItems {
 
         Registry.register(BuiltInRegistries.ITEM, THREAT_SHEET_KEY, threatSheet);
 
+        // Ferramentas de combate: uma acao padrao por turno. stacksTo(1) porque
+        // sao ferramentas de mesa, nao consumiveis; o comportamento de ataque vem
+        // do CombatActionHandler, registrado separadamente.
+        meleeAttack = new Item(new Item.Properties().setId(MELEE_ATTACK_KEY).stacksTo(1));
+        rangedAttack = new Item(new Item.Properties().setId(RANGED_ATTACK_KEY).stacksTo(1));
+        magicAttack = new Item(new Item.Properties().setId(MAGIC_ATTACK_KEY).stacksTo(1));
+        Registry.register(BuiltInRegistries.ITEM, MELEE_ATTACK_KEY, meleeAttack);
+        Registry.register(BuiltInRegistries.ITEM, RANGED_ATTACK_KEY, rangedAttack);
+        Registry.register(BuiltInRegistries.ITEM, MAGIC_ATTACK_KEY, magicAttack);
+
         Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, TAB_KEY, CreativeModeTab.builder(
                         CreativeModeTab.Row.TOP, 0)
                 .title(Component.translatable("itemGroup.tabletoprpg.main"))
@@ -257,6 +287,9 @@ public final class ModItems {
                     output.accept(sheetEditor);
                     output.accept(blockLock);
                     output.accept(cameraTool);
+                    output.accept(meleeAttack);
+                    output.accept(rangedAttack);
+                    output.accept(magicAttack);
                 })
                 .build());
 
@@ -298,6 +331,33 @@ public final class ModItems {
      */
     public static boolean isCameraTool(ItemStack stack) {
         return cameraTool != null && stack != null && stack.is(cameraTool);
+    }
+
+    // --- Itens de ataque (16/12/2026) ---
+
+    public static Item meleeAttack() {
+        return meleeAttack;
+    }
+
+    public static Item rangedAttack() {
+        return rangedAttack;
+    }
+
+    public static Item magicAttack() {
+        return magicAttack;
+    }
+
+    /** Identifica o item de ataque na mao, usado pelo cliente e pelo servidor. */
+    public static boolean isMeleeAttack(ItemStack stack) {
+        return meleeAttack != null && stack != null && stack.is(meleeAttack);
+    }
+
+    public static boolean isRangedAttack(ItemStack stack) {
+        return rangedAttack != null && stack != null && stack.is(rangedAttack);
+    }
+
+    public static boolean isMagicAttack(ItemStack stack) {
+        return magicAttack != null && stack != null && stack.is(magicAttack);
     }
 
     // --- Preset de Rolagem (01/10/2026) ---
