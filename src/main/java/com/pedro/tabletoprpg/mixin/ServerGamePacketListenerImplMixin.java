@@ -7,6 +7,7 @@ import com.pedro.tabletoprpg.CombatController;
 import com.pedro.tabletoprpg.DamageControlHandler;
 import com.pedro.tabletoprpg.MasterCommands;
 import com.pedro.tabletoprpg.SessionManager;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -50,9 +51,15 @@ public abstract class ServerGamePacketListenerImplMixin {
 
     @Inject(method = "handleMovePlayer", at = @At("HEAD"), cancellable = true)
     private void tabletopRpg$cancelMoveIfLocked(ServerboundMovePlayerPacket packet, CallbackInfo ci) {
+        boolean movementLockedAfterAction = CombatActionManager.isMovementLockedAfterAction(this.player.getUUID());
         if (!SessionManager.canPlayerAct(this.player)
                 || CombatActionManager.isAwaitingResolution(this.player.getUUID())
-                || CombatActionManager.isMovementLockedAfterAction(this.player.getUUID())) {
+                || movementLockedAfterAction) {
+            // Aviso uma vez: moveu e ja usou acao padrao -> nao pode mais mover.
+            if (packet.hasPosition() && movementLockedAfterAction
+                    && CombatActionManager.shouldWarnMovementLocked(this.player.getUUID())) {
+                this.player.displayClientMessage(Component.translatable("message.tabletoprpg.combat.movement_used"), true);
+            }
             // Ignora o pacote (nada de posição/rotação é atualizado no servidor,
             // então o cliente é corrigido de volta na posição travada no próximo
             // pacote de sincronização).

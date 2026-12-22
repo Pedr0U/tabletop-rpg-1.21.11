@@ -30,6 +30,9 @@ public final class CombatActionManager {
     private static UUID awaitingResolutionOwner;
     /** Apos resolver: trava movimento se saiu do bloco de inicio do turno. */
     private static final Map<UUID, Boolean> movementLockedAfterAction = new HashMap<>();
+    /** Anti-spam com delay: ultimo aviso de movimento bloqueado por jogador. */
+    private static final Map<UUID, Long> movementLockWarnedAt = new HashMap<>();
+    private static final long MOVEMENT_LOCK_WARN_DELAY_MS = 5000L;
     /** Hotbar original salva antes de colocar os itens de combate. */
     private static final Map<UUID, ItemStack[]> savedHotbars = new HashMap<>();
     /** Ultimo critico natural/critico de rolagem por jogador (consumido no acerto). */
@@ -79,6 +82,7 @@ public final class CombatActionManager {
         if (activePlayer != null && !activePlayer.equals(actionOwner) && actionOwner != null) {
             pendingCrit.remove(actionOwner);
             movementLockedAfterAction.remove(actionOwner);
+            movementLockWarnedAt.remove(actionOwner);
             if (actionOwner.equals(awaitingResolutionOwner)) {
                 awaitingResolutionOwner = null;
             }
@@ -88,6 +92,7 @@ public final class CombatActionManager {
         awaitingResolutionOwner = null;
         if (activePlayer != null) {
             movementLockedAfterAction.remove(activePlayer);
+            movementLockWarnedAt.remove(activePlayer);
         }
     }
 
@@ -109,18 +114,33 @@ public final class CombatActionManager {
 
     public static synchronized void setMovementLockedAfterAction(UUID playerUuid, boolean locked) {
         if (playerUuid == null) return;
-        if (locked) movementLockedAfterAction.put(playerUuid, true);
-        else movementLockedAfterAction.remove(playerUuid);
+        if (locked) {
+            movementLockedAfterAction.put(playerUuid, true);
+        } else {
+            movementLockedAfterAction.remove(playerUuid);
+            movementLockWarnedAt.remove(playerUuid);
+        }
     }
 
     public static synchronized boolean isMovementLockedAfterAction(UUID playerUuid) {
         return playerUuid != null && movementLockedAfterAction.getOrDefault(playerUuid, false);
     }
 
+    /** Retorna true com intervalo minimo para evitar spam. */
+    public static synchronized boolean shouldWarnMovementLocked(UUID playerUuid) {
+        if (playerUuid == null || !isMovementLockedAfterAction(playerUuid)) return false;
+        long now = System.currentTimeMillis();
+        Long last = movementLockWarnedAt.get(playerUuid);
+        if (last != null && now - last < MOVEMENT_LOCK_WARN_DELAY_MS) return false;
+        movementLockWarnedAt.put(playerUuid, now);
+        return true;
+    }
+
     /** Chamado quando o turno termina ou a iniciativa e encerrada. */
     public static synchronized void clearTurn() {
         if (actionOwner != null) {
             movementLockedAfterAction.remove(actionOwner);
+            movementLockWarnedAt.remove(actionOwner);
             pendingCrit.remove(actionOwner);
         }
         actionOwner = null;

@@ -580,23 +580,67 @@ public final class RpgNetworking {
      * Servidor -> Cliente: abre o HUD de ataque com as opcoes (itens ou magias)
      * da ficha do jogador. kind: 0=melee, 1=ranged, 2=magic.
      */
-    public record AttackHudOpenPayload(int kind, int targetEntityId, String targetName, java.util.List<String> options)
+        /**
+     * Servidor -> Cliente: abre o HUD de ataque com as opcoes (itens ou magias)
+     * da ficha do jogador. kind: 0=melee, 1=ranged, 2=magic.
+     * details[i] traz linhas de tooltip da opcao i (formato "Rotulo: valor").
+     */
+    public record AttackHudOpenPayload(int kind, int targetEntityId, String targetName,
+                                       java.util.List<String> options, java.util.List<String> details)
             implements CustomPacketPayload {
         public static final Type<AttackHudOpenPayload> TYPE = new Type<>(TabletopRpg.id("attack_hud_open"));
-        public static final StreamCodec<FriendlyByteBuf, AttackHudOpenPayload> STREAM_CODEC = StreamCodec.composite(
-                ByteBufCodecs.VAR_INT, AttackHudOpenPayload::kind,
-                ByteBufCodecs.VAR_INT, AttackHudOpenPayload::targetEntityId,
-                ByteBufCodecs.stringUtf8(64), AttackHudOpenPayload::targetName,
-                ByteBufCodecs.stringUtf8(80).apply(ByteBufCodecs.list()), AttackHudOpenPayload::options,
-                AttackHudOpenPayload::new
+        public static final StreamCodec<FriendlyByteBuf, AttackHudOpenPayload> STREAM_CODEC = StreamCodec.of(
+                (buf, payload) -> {
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.kind());
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.targetEntityId());
+                    ByteBufCodecs.stringUtf8(64).encode(buf, payload.targetName());
+                    java.util.List<String> opts = payload.options() == null ? java.util.List.of() : payload.options();
+                    java.util.List<String> dets = payload.details() == null ? java.util.List.of() : payload.details();
+                    ByteBufCodecs.VAR_INT.encode(buf, opts.size());
+                    for (int i = 0; i < opts.size(); i++) {
+                        String opt = trimUtf8(opts.get(i), 80);
+                        String det = trimUtf8(i < dets.size() ? dets.get(i) : "", 700);
+                        ByteBufCodecs.stringUtf8(80).encode(buf, opt);
+                        ByteBufCodecs.stringUtf8(700).encode(buf, det);
+                    }
+                },
+                buf -> {
+                    int kind = ByteBufCodecs.VAR_INT.decode(buf);
+                    int targetEntityId = ByteBufCodecs.VAR_INT.decode(buf);
+                    String targetName = ByteBufCodecs.stringUtf8(64).decode(buf);
+                    int size = Math.max(0, ByteBufCodecs.VAR_INT.decode(buf));
+                    java.util.List<String> options = new java.util.ArrayList<>(size);
+                    java.util.List<String> details = new java.util.ArrayList<>(size);
+                    for (int i = 0; i < size; i++) {
+                        options.add(ByteBufCodecs.stringUtf8(80).decode(buf));
+                        details.add(ByteBufCodecs.stringUtf8(700).decode(buf));
+                    }
+                    return new AttackHudOpenPayload(kind, targetEntityId, targetName, options, details);
+                }
         );
+
+        private static String trimUtf8(String value, int maxBytes) {
+            String s = value == null ? "" : value;
+            if (s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= maxBytes) return s;
+            StringBuilder out = new StringBuilder();
+            int bytes = 0;
+            for (int i = 0; i < s.length(); ) {
+                int cp = s.codePointAt(i);
+                String ch = new String(Character.toChars(cp));
+                int cb = ch.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                if (bytes + cb > Math.max(0, maxBytes - 3)) break;
+                out.append(ch);
+                bytes += cb;
+                i += Character.charCount(cp);
+            }
+            return out + "...";
+        }
 
         @Override
         public Type<? extends CustomPacketPayload> type() {
             return TYPE;
         }
     }
-
     /** Cliente -> Servidor: pedido para abrir o HUD de ataque no alvo mirado. */
     public record AttackHudRequestPayload(int kind, int targetEntityId) implements CustomPacketPayload {
         public static final Type<AttackHudRequestPayload> TYPE = new Type<>(TabletopRpg.id("attack_hud_request"));

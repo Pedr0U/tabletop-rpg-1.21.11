@@ -874,7 +874,7 @@ public class TabletopRpgClient implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(RpgNetworking.AttackHudOpenPayload.TYPE, (payload, context) -> {
             context.client().execute(() -> {
                 context.client().setScreen(new AttackHudScreen(payload.kind(), payload.targetEntityId(),
-                        payload.targetName(), payload.options()));
+                        payload.targetName(), payload.options(), payload.details()));
             });
         });
 

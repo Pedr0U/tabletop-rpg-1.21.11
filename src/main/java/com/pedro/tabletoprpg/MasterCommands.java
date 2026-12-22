@@ -1353,7 +1353,7 @@ public class MasterCommands {
         BlockState state = level.getBlockState(pos);
         MenuProvider provider = state.getMenuProvider(level, pos);
         if (provider == null) {
-            master.sendSystemMessage(Component.translatable("message.tabletoprpg.open_chest.not_container"));
+            // Clique direito distante do mestre: silencioso quando nao ha container.
             return false;
         }
 

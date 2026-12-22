@@ -144,35 +144,74 @@ public final class CombatActionHandler {
             return InteractionResult.FAIL;
         }
 
-        List<String> options = hudOptions(player, kind);
-        if (options.isEmpty()) {
+        HudOptions options = hudOptions(player, kind);
+        if (options.names().isEmpty()) {
             player.sendSystemMessage(Component.translatable(kind == AttackKind.MAGIC
                     ? "message.tabletoprpg.combat.no_spells"
                     : "message.tabletoprpg.combat.no_items"));
             return InteractionResult.FAIL;
         }
         ServerPlayNetworking.send(player, new RpgNetworking.AttackHudOpenPayload(
-                kind.ordinal(), target.getId(), target.getName().getString(), options));
+                kind.ordinal(), target.getId(), target.getName().getString(), options.names(), options.details()));
         return InteractionResult.FAIL;
     }
 
-    private static List<String> hudOptions(ServerPlayer player, AttackKind kind) {
+    private record HudOptions(List<String> names, List<String> details) {}
+
+    private static HudOptions hudOptions(ServerPlayer player, AttackKind kind) {
         SheetData sheet = SessionManager.getSheet(player.getUUID());
-        List<String> options = new ArrayList<>();
-        if (sheet == null) return options;
+        List<String> names = new ArrayList<>();
+        List<String> details = new ArrayList<>();
+        if (sheet == null) return new HudOptions(names, details);
         if (kind == AttackKind.MAGIC) {
             for (SheetData.Spell spell : sheet.spellbook().spells()) {
-                options.add(spell == null || spell.name() == null || spell.name().isBlank()
+                names.add(spell == null || spell.name() == null || spell.name().isBlank()
                         ? Component.translatable("message.tabletoprpg.combat.unnamed_spell").getString()
                         : spell.name().trim());
+                details.add(spellDetails(spell));
             }
-            return options;
+            return new HudOptions(names, details);
         }
         for (SheetData.InventoryItem item : sheet.inventory().items()) {
-            options.add(item == null || item.name() == null || item.name().isBlank()
+            names.add(item == null || item.name() == null || item.name().isBlank()
                     ? "?" : item.name().trim());
+            details.add(itemDetails(item));
         }
-        return options;
+        return new HudOptions(names, details);
+    }
+
+    private static String itemDetails(SheetData.InventoryItem item) {
+        if (item == null) return "";
+        List<String> lines = new ArrayList<>(4);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.type", item.type(), 40);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.weight", item.weight() <= 0 ? "" : formatWeight(item.weight()), 24);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.description", item.description(), 120);
+        return String.join("\n", lines);
+    }
+
+    private static String spellDetails(SheetData.Spell spell) {
+        if (spell == null) return "";
+        List<String> lines = new ArrayList<>(8);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.circle", spell.circle() > 0 ? String.valueOf(spell.circle()) : "", 8);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.execution", spell.execution(), 40);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.range", spell.range(), 40);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.target", spell.target(), 40);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.duration", spell.duration(), 40);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.cost", spell.cost(), 24);
+        addDetail(lines, "screen.tabletoprpg.attack_hud.detail.description", spell.description(), 120);
+        return String.join("\n", lines);
+    }
+
+    private static void addDetail(List<String> lines, String key, String value, int maxChars) {
+        String v = value == null ? "" : value.trim();
+        if (v.isBlank()) return;
+        if (v.length() > maxChars) v = v.substring(0, Math.max(0, maxChars - 3)) + "...";
+        lines.add(Component.translatable(key, v).getString());
+    }
+
+    private static String formatWeight(float weight) {
+        if (weight == (long) weight) return String.valueOf((long) weight);
+        return String.format(java.util.Locale.ROOT, "%.2f", weight).replaceAll("0+$", "").replaceAll("\\.$", "");
     }
 
     private static boolean isInRange(ServerPlayer player, Entity target, AttackKind kind) {
@@ -212,14 +251,14 @@ public final class CombatActionHandler {
             return 0;
         }
 
-        List<String> options = hudOptions(player, kind);
-        if (optionIndex < 0 || optionIndex >= options.size()) {
+        HudOptions options = hudOptions(player, kind);
+        if (optionIndex < 0 || optionIndex >= options.names().size()) {
             player.sendSystemMessage(Component.translatable(kind == AttackKind.MAGIC
                     ? "message.tabletoprpg.combat.invalid_spell"
                     : "message.tabletoprpg.combat.no_items"));
             return 0;
         }
-        String optionName = options.get(optionIndex);
+        String optionName = options.names().get(optionIndex);
         return finishAttack(player, kind, target, optionName);
     }
 
@@ -280,12 +319,12 @@ public final class CombatActionHandler {
             player.sendSystemMessage(Component.translatable("message.tabletoprpg.combat.out_of_range"));
             return 0;
         }
-        List<String> options = hudOptions(player, AttackKind.MAGIC);
-        if (spellIndex < 0 || spellIndex >= options.size()) {
+        HudOptions options = hudOptions(player, AttackKind.MAGIC);
+        if (spellIndex < 0 || spellIndex >= options.names().size()) {
             player.sendSystemMessage(Component.translatable("message.tabletoprpg.combat.invalid_spell"));
             return 0;
         }
-        return finishAttack(player, AttackKind.MAGIC, target, options.get(spellIndex));
+        return finishAttack(player, AttackKind.MAGIC, target, options.names().get(spellIndex));
     }
 
     public static int resolvePendingCommand(ServerPlayer master, UUID attackerUuid, boolean hit) {
