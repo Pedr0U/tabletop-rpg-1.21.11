@@ -59,6 +59,8 @@ public final class TurnManager {
         CombatController.clearActiveMobAnchor();
         CombatActionManager.beginTurn(player.getUUID());
         CombatActionManager.equipCombatHotbar(player);
+        int radius = RpgNetworking.computeMovementRadius(player);
+        CombatController.setActivePlayerAnchor(player.getUUID(), player.blockPosition(), radius);
         position = InitiativeCommands.indexOf(player.getName().getString(), false);
         startVersion = InitiativeCommands.version();
     }
@@ -204,7 +206,8 @@ public final class TurnManager {
         startVersion = InitiativeCommands.version();
         SessionManager.setActivePlayer(player);
         CombatActionManager.beginTurn(player.getUUID());
-        CombatController.setPlayerAnchor(player);
+        int radius = RpgNetworking.computeMovementRadius(player);
+        CombatController.setActivePlayerAnchor(player.getUUID(), player.blockPosition(), radius);
         CombatActionManager.equipCombatHotbar(player);
         server.getPlayerList().broadcastSystemMessage(
                 Component.translatable("message.tabletoprpg.turn_granted", player.getName().getString()), false);

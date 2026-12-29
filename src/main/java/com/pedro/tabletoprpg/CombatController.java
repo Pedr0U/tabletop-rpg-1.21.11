@@ -72,6 +72,7 @@ public final class CombatController {
 
     /** Âncoras dos jogadores: UUID do jogador -> posição onde começou. */
     private static final Map<UUID, BlockPos> playerAnchors = new HashMap<>();
+    private static final Map<UUID, Integer> playerAnchorRadius = new HashMap<>();
 
     /** Mob com turno ativo na iniciativa: aura exclusiva durante esse turno. */
     private static UUID activeMobUuid = null;
@@ -146,6 +147,14 @@ public final class CombatController {
             }
             if (!SessionManager.isMaster(serverPlayer)) {
                 return InteractionResult.PASS;
+            }
+            // Turno do mob: mestre clica em um jogador adjacente para declarar
+            // ataque corpo a corpo e receber os botoes HIT/MISS no chat.
+            if (hitResult != null && isMobTurnActive()) {
+                InteractionResult attackResult = CombatActionHandler.handleMasterMobAttack(serverPlayer, entity);
+                if (attackResult != InteractionResult.PASS) {
+                    return attackResult;
+                }
             }
             // O clique acerta a PARTE, nao a entidade. O Ender Dragon e montado de
             // partes, e cada parte e uma entidade que NAO e um Mob -- entao o teste
@@ -250,8 +259,9 @@ public final class CombatController {
             setPlayerAnchor(active);
         }
 
+        int auraRadius = resolveMobRadius(level.getServer(), mobUuid);
         master.sendSystemMessage(Component.translatable("message.tabletoprpg.monster_selected",
-                mob.getName().getString(), AURA_RADIUS));
+                mob.getName().getString(), auraRadius));
         selectedMonsterUuid = mobUuid;
     }
 
@@ -272,11 +282,12 @@ public final class CombatController {
         // âncora e a aura NÃO limitam o movimento, e o destino é aceito para
         // qualquer distância. Nos outros modos o limite continua como antes.
         BlockPos anchor = monsterAnchors.get(selectedMonsterUuid);
+        int moveRadius = resolveMobRadius(level.getServer(), selectedMonsterUuid);
         if (!isMonsterMovementFree()
                 && anchor != null
-                && !isWithinAura(anchor, dest.getX() + 0.5, dest.getZ() + 0.5)) {
+                && !isWithinAura(anchor, dest.getX() + 0.5, dest.getZ() + 0.5, moveRadius)) {
             master.sendSystemMessage(Component.translatable(
-                    "message.tabletoprpg.monster_destination_beyond_aura", AURA_RADIUS));
+                    "message.tabletoprpg.monster_destination_beyond_aura", moveRadius));
             return;
         }
 
@@ -693,12 +704,15 @@ public final class CombatController {
 
     /** Verifica se (x, z) está dentro do círculo de raio AURA_RADIUS ao redor da âncora. */
     public static boolean isWithinAura(BlockPos anchor, double x, double z) {
-        if (anchor == null) {
-            return true;
-        }
+        return isWithinAura(anchor, x, z, AURA_RADIUS);
+    }
+
+    public static boolean isWithinAura(BlockPos anchor, double x, double z, int radius) {
+        if (anchor == null) return true;
         double dx = x - (anchor.getX() + 0.5);
         double dz = z - (anchor.getZ() + 0.5);
-        return (dx * dx + dz * dz) <= (double) AURA_RADIUS * AURA_RADIUS;
+        int r = Math.max(0, radius);
+        return (dx * dx + dz * dz) <= (double) r * (double) r;
     }
 
     /**
@@ -713,7 +727,7 @@ public final class CombatController {
         if (anchor == null) {
             return false; // sem âncora -> sem limite
         }
-        return !isWithinAura(anchor, x, z);
+        return !isWithinAura(anchor, x, z, playerRadius(player.getUUID()));
     }
 
     /**
@@ -734,11 +748,15 @@ public final class CombatController {
         double dx = x - cx;
         double dz = z - cz;
         double distSq = dx * dx + dz * dz;
-        if (distSq <= (double) AURA_RADIUS * AURA_RADIUS) {
+        int radius = playerRadius(player.getUUID());
+        if (distSq <= (double) radius * (double) radius) {
             return new Vec3(x, player.getY(), z);
         }
         double dist = Math.sqrt(distSq);
-        double scale = AURA_RADIUS / dist;
+        if (dist <= 0.0001D || radius <= 0) {
+            return new Vec3(cx, player.getY(), cz);
+        }
+        double scale = (double) radius / dist;
         return new Vec3(cx + dx * scale, player.getY(), cz + dz * scale);
     }
 
@@ -774,18 +792,23 @@ public final class CombatController {
         if (selectedMonsterUuid != null) {
             BlockPos anchor = monsterAnchors.get(selectedMonsterUuid);
             if (anchor != null) {
+                int radius = resolveMobRadius(server, selectedMonsterUuid);
                 list.add(new RpgNetworking.AuraStatePayload.AuraData(
-                        anchor.getX() + 0.5, anchor.getY() + 0.05, anchor.getZ() + 0.5, AURA_RADIUS));
+                        anchor.getX() + 0.5, anchor.getY() + 0.05, anchor.getZ() + 0.5, radius));
             }
         }
         if (server != null) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                 if (SessionManager.isActivePlayer(p)) {
                     BlockPos anchor = playerAnchors.get(p.getUUID());
-                    if (anchor != null) {
-                        list.add(new RpgNetworking.AuraStatePayload.AuraData(
-                                anchor.getX() + 0.5, anchor.getY() + 0.05, anchor.getZ() + 0.5, AURA_RADIUS));
+                    int radius = RpgNetworking.computeMovementRadius(p);
+                    if (radius <= 0 && SessionManager.getSheet(p.getUUID()) == null) radius = AURA_RADIUS;
+                    if (anchor == null) {
+                        anchor = p.blockPosition();
+                        playerAnchors.put(p.getUUID(), anchor);
                     }
+                    list.add(new RpgNetworking.AuraStatePayload.AuraData(
+                            anchor.getX() + 0.5, anchor.getY() + 0.05, anchor.getZ() + 0.5, Math.max(0, radius)));
                     break;
                 }
             }
@@ -1076,13 +1099,44 @@ public final class CombatController {
         return selectedMonsterUuid != null;
     }
 
+    /** Raio de movimento do mob (deslocamento * blocksPerMeter da ficha). */
+    private static int resolveMobRadius(MinecraftServer server, UUID mobUuid) {
+        if (server == null || mobUuid == null) return AURA_RADIUS;
+        if (mobUuid.equals(activeMobUuid) && activeMobAnchor != null) return Math.max(0, activeMobRadius);
+        Entity entity = null;
+        for (ServerLevel level : server.getAllLevels()) {
+            entity = level.getEntity(mobUuid);
+            if (entity != null) break;
+        }
+        if (!(entity instanceof Mob mob)) return AURA_RADIUS;
+        String sheetId = ThreatSheetBinding.sheetOf(mob);
+        if (sheetId.isEmpty()) return AURA_RADIUS;
+        ThreatSheet sheet = ThreatSheetStore.findAnyById(sheetId);
+        if (sheet == null) return AURA_RADIUS;
+        float raw = sheet.identity().speed() * SheetModelHolder.current().blocksPerMeter();
+        return Math.max(0, Math.min(256, Math.round(raw)));
+    }
+
     /**
      * Define a âncora do jogador (posição onde começou o turno). Chamado
      * quando o turno é concedido e quando um monstro é selecionado.
      * A âncora persiste até o fim do turno (não segue o jogador).
      */
     public static void setPlayerAnchor(ServerPlayer player) {
-        playerAnchors.putIfAbsent(player.getUUID(), player.blockPosition());
+        setPlayerAnchor(player, RpgNetworking.computeMovementRadius(player));
+    }
+
+    public static void setPlayerAnchor(ServerPlayer player, int radius) {
+        if (player == null) return;
+        UUID id = player.getUUID();
+        playerAnchors.putIfAbsent(id, player.blockPosition());
+        playerAnchorRadius.put(id, Math.max(0, Math.min(256, radius)));
+    }
+
+    public static void setActivePlayerAnchor(UUID playerUuid, BlockPos pos, int radius) {
+        if (playerUuid == null || pos == null) return;
+        playerAnchors.put(playerUuid, pos);
+        playerAnchorRadius.put(playerUuid, Math.max(0, Math.min(256, radius)));
     }
 
     /** Remove a âncora do jogador (fim do turno). */
@@ -1091,7 +1145,21 @@ public final class CombatController {
     }
 
     public static void clearPlayerAnchor(UUID playerUuid) {
+        if (playerUuid == null) return;
         playerAnchors.remove(playerUuid);
+        playerAnchorRadius.remove(playerUuid);
+    }
+
+    private static int playerRadius(UUID playerUuid) {
+        return playerAnchorRadius.getOrDefault(playerUuid, AURA_RADIUS);
+    }
+
+    public static boolean isMobTurnActive() {
+        return mobTurnActive;
+    }
+
+    public static UUID getActiveMobUuid() {
+        return activeMobUuid;
     }
 
     /** Define a aura exclusiva do turno do mob, reancorada só no início da vez. */
@@ -1123,6 +1191,7 @@ public final class CombatController {
         selectedMonsterUuid = null;
         monsterAnchors.clear();
         playerAnchors.clear();
+        playerAnchorRadius.clear();
         clearActiveMobAnchor();
         controlledMonsters.clear();
         monsterDestinations.clear();

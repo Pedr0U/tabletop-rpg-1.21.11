@@ -42,7 +42,6 @@ import java.util.UUID;
  */
 public final class CombatActionHandler {
     private static final double MELEE_MAX_DISTANCE = 1.6D;
-    private static final long PENDING_TTL_MS = 120_000L;
 
     public enum AttackKind {
         MELEE,
@@ -51,7 +50,7 @@ public final class CombatActionHandler {
     }
 
     public record PendingAttack(UUID attackerUuid, String attackerName, UUID targetUuid, String targetName,
-                                AttackKind kind, String spellName, long createdAtMs) {
+                                AttackKind kind, String spellName) {
     }
 
     private static final Map<UUID, PendingAttack> pendingByMaster = new HashMap<>();
@@ -327,6 +326,59 @@ public final class CombatActionHandler {
         return finishAttack(player, AttackKind.MAGIC, target, options.names().get(spellIndex));
     }
 
+    /**
+     * Turno do mob: o Mestre clica em um jogador adjacente para declarar um
+     * ataque corpo a corpo. Abre o mesmo pedido HIT/MISS no chat do Mestre.
+     */
+    public static InteractionResult handleMasterMobAttack(ServerPlayer master, Entity target) {
+        if (!CombatController.isMobTurnActive() || !(target instanceof ServerPlayer player)) {
+            return InteractionResult.PASS;
+        }
+        MinecraftServer server = master.level().getServer();
+        if (server == null) return InteractionResult.PASS;
+        UUID mobUuid = CombatController.getActiveMobUuid();
+        if (mobUuid == null) return InteractionResult.PASS;
+        Mob attacker = findMob(server, mobUuid);
+        if (attacker == null || !attacker.isAlive()) return InteractionResult.PASS;
+
+        if (pendingByMaster.containsKey(master.getUUID())) {
+            master.sendSystemMessage(Component.translatable("message.tabletoprpg.combat.pending_exists"));
+            return InteractionResult.FAIL;
+        }
+        if (distanceXZ(attacker.position(), player.position()) > MELEE_MAX_DISTANCE) {
+            master.sendSystemMessage(Component.translatable("message.tabletoprpg.combat.out_of_range_melee"));
+            return InteractionResult.FAIL;
+        }
+        createPendingAttack(attacker, master, player, AttackKind.MELEE, null);
+        return InteractionResult.FAIL;
+    }
+
+    private static Mob findMob(MinecraftServer server, UUID uuid) {
+        for (ServerLevel level : server.getAllLevels()) {
+            Entity entity = level.getEntity(uuid);
+            if (entity instanceof Mob mob) return mob;
+        }
+        return null;
+    }
+
+    private static Entity findEntityByUuid(MinecraftServer server, UUID uuid) {
+        for (ServerLevel level : server.getAllLevels()) {
+            Entity entity = level.getEntity(uuid);
+            if (entity != null) return entity;
+        }
+        return null;
+    }
+
+    /** Envia o avanco/retorno visual para todos os jogadores. */
+    private static void sendAttackLunge(MinecraftServer server, Entity attacker, Entity target, boolean hit) {
+        if (server == null || attacker == null || target == null) return;
+        RpgNetworking.AttackLungePayload payload = new RpgNetworking.AttackLungePayload(
+                attacker.getId(), target.getId(), hit);
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            ServerPlayNetworking.send(p, payload);
+        }
+    }
+
     public static int resolvePendingCommand(ServerPlayer master, UUID attackerUuid, boolean hit) {
         if (!SessionManager.isMaster(master)) {
             master.sendSystemMessage(Component.translatable("message.tabletoprpg.master_only_action"));
@@ -335,19 +387,6 @@ public final class CombatActionHandler {
         PendingAttack pending = pendingByMaster.get(master.getUUID());
         if (pending == null || !pending.attackerUuid().equals(attackerUuid)) {
             master.sendSystemMessage(Component.translatable("message.tabletoprpg.combat.no_pending"));
-            return 0;
-        }
-        if (System.currentTimeMillis() - pending.createdAtMs() > PENDING_TTL_MS) {
-            pendingByMaster.remove(master.getUUID());
-            ServerPlayer expiredAttacker = master.level().getServer() == null
-                    ? null : master.level().getServer().getPlayerList().getPlayer(attackerUuid);
-            if (expiredAttacker != null) {
-                releaseAttackerAfterResolution(expiredAttacker, true);
-            } else {
-                CombatActionManager.clearAwaitingResolution(attackerUuid);
-                CombatActionManager.setMovementLockedAfterAction(attackerUuid, false);
-            }
-            master.sendSystemMessage(Component.translatable("message.tabletoprpg.combat.pending_expired"));
             return 0;
         }
         pendingByMaster.remove(master.getUUID());
@@ -361,6 +400,9 @@ public final class CombatActionHandler {
             CombatActionManager.setMovementLockedAfterAction(attackerUuid, false);
         }
         boolean crit = hit && CombatActionManager.consumeCriticalRoll(attackerUuid);
+        Entity attackerEntity = attacker != null ? attacker : findEntityByUuid(server, pending.attackerUuid());
+        Entity targetEntity = findEntityByUuid(server, pending.targetUuid());
+        sendAttackLunge(server, attackerEntity, targetEntity, hit);
 
         if (hit) {
             broadcast(server, Component.translatable("message.tabletoprpg.combat.hit",
@@ -386,11 +428,39 @@ public final class CombatActionHandler {
         return 1;
     }
 
-    private static void createPendingAttack(ServerPlayer attacker, ServerPlayer master, Entity target, AttackKind kind, String spellName) {
+    /** Botao CANCEL do Mestre: desfaz o ataque pendente sem efeitos nem som. */
+    public static int cancelPendingCommand(ServerPlayer master, UUID attackerUuid) {
+        if (!SessionManager.isMaster(master)) {
+            master.sendSystemMessage(Component.translatable("message.tabletoprpg.master_only_action"));
+            return 0;
+        }
+        PendingAttack pending = pendingByMaster.get(master.getUUID());
+        if (pending == null || !pending.attackerUuid().equals(attackerUuid)) {
+            master.sendSystemMessage(Component.translatable("message.tabletoprpg.combat.no_pending"));
+            return 0;
+        }
+        pendingByMaster.remove(master.getUUID());
+        MinecraftServer server = master.level().getServer();
+        ServerPlayer attacker = server == null ? null : server.getPlayerList().getPlayer(attackerUuid);
+        if (attacker != null) {
+            releaseAttackerAfterResolution(attacker, false);
+        } else {
+            CombatActionManager.clearAwaitingResolution(attackerUuid);
+            CombatActionManager.setMovementLockedAfterAction(attackerUuid, false);
+        }
+        CombatActionManager.clearCriticalRoll(attackerUuid);
+        if (server != null) {
+            broadcast(server, Component.translatable("message.tabletoprpg.combat.cancel",
+                    pending.attackerName(), pending.targetName()));
+        }
+        return 1;
+    }
+
+    private static void createPendingAttack(Entity attacker, ServerPlayer master, Entity target, AttackKind kind, String spellName) {
         MinecraftServer server = attacker.level().getServer();
         if (server == null || master == null) return;
         PendingAttack pending = new PendingAttack(attacker.getUUID(), attacker.getName().getString(),
-                target.getUUID(), target.getName().getString(), kind, spellName, System.currentTimeMillis());
+                target.getUUID(), target.getName().getString(), kind, spellName);
         pendingByMaster.put(master.getUUID(), pending);
 
         Component actionName = switch (kind) {
@@ -400,8 +470,11 @@ public final class CombatActionHandler {
                     ? Component.translatable("message.tabletoprpg.combat.kind.magic")
                     : Component.translatable("message.tabletoprpg.combat.kind.magic_spell", spellName);
         };
-        MutableComponent msg = Component.translatable("message.tabletoprpg.combat.request",
-                attacker.getName().getString(), actionName, target.getName().getString());
+        MutableComponent msg = attacker instanceof ServerPlayer
+                ? Component.translatable("message.tabletoprpg.combat.request",
+                        attacker.getName().getString(), actionName, target.getName().getString())
+                : Component.translatable("message.tabletoprpg.combat.mob_request",
+                        attacker.getName().getString(), target.getName().getString());
         master.sendSystemMessage(msg);
         MutableComponent buttons = Component.empty();
         buttons.append(button(Component.translatable("message.tabletoprpg.combat.button.hit"), ChatFormatting.GREEN,
@@ -411,9 +484,15 @@ public final class CombatActionHandler {
         buttons.append(button(Component.translatable("message.tabletoprpg.combat.button.miss"), ChatFormatting.RED,
                 "/rpg combat resolve " + attacker.getUUID() + " miss",
                 Component.translatable("message.tabletoprpg.combat.button.miss_hover")));
+        buttons.append(Component.literal("  "));
+        buttons.append(button(Component.translatable("message.tabletoprpg.combat.button.cancel"), ChatFormatting.GRAY,
+                "/rpg combat resolve " + attacker.getUUID() + " cancel",
+                Component.translatable("message.tabletoprpg.combat.button.cancel_hover")));
         master.sendSystemMessage(buttons);
 
-        attacker.displayClientMessage(Component.translatable("message.tabletoprpg.combat.waiting_master"), true);
+        if (attacker instanceof ServerPlayer player) {
+            player.displayClientMessage(Component.translatable("message.tabletoprpg.combat.waiting_master"), true);
+        }
     }
 
     private static MutableComponent button(Component text, ChatFormatting color, String command, Component hover) {

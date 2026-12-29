@@ -1012,6 +1012,28 @@ public final class RpgNetworking {
     }
 
     /**
+     * Servidor -> Cliente: ataque resolvido pelo Mestre (HIT ou MISS).
+     * O cliente move visualmente o atacante ate o alvo e de volta a posicao
+     * original (offset de render, sem alterar fisica/HP). No contato, aplica
+     * o flash de dano no alvo (HIT) e toca o som correspondente.
+     */
+    public record AttackLungePayload(int attackerEntityId, int targetEntityId, boolean hit)
+            implements CustomPacketPayload {
+        public static final Type<AttackLungePayload> TYPE = new Type<>(TabletopRpg.id("attack_lunge"));
+        public static final StreamCodec<FriendlyByteBuf, AttackLungePayload> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, AttackLungePayload::attackerEntityId,
+                ByteBufCodecs.VAR_INT, AttackLungePayload::targetEntityId,
+                ByteBufCodecs.BOOL, AttackLungePayload::hit,
+                AttackLungePayload::new
+        );
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
      * Servidor -> Cliente: UUID do jogador ativo (turno atual) como string;
      * vazio ("") quando não há turno ativo. Usado pelo espectador para saber
      * se o alvo espectado está no turno dele (câmera 3ª pessoa = mouse do
@@ -2027,6 +2049,8 @@ public final class RpgNetworking {
         PayloadTypeRegistry.playS2C().register(SheetHighlightPayload.TYPE, SheetHighlightPayload.STREAM_CODEC);
         // Mob deitado voltou de pe: zera o deathTime do cliente (ver DownedResetPayload).
         PayloadTypeRegistry.playS2C().register(DownedResetPayload.TYPE, DownedResetPayload.STREAM_CODEC);
+        // Ataque resolvido (HIT/MISS): avanco/retorno visual + efeitos no contato.
+        PayloadTypeRegistry.playS2C().register(AttackLungePayload.TYPE, AttackLungePayload.STREAM_CODEC);
     }
 
     /**
@@ -4358,15 +4382,20 @@ public final class RpgNetworking {
         if (player == null || player.connection == null) {
             return;
         }
-        int maxDistance = 0;
-        if (!SessionManager.isMaster(player)) {
-            SheetData sheet = SessionManager.getSheet(player.getUUID());
-            if (sheet != null) {
-                float raw = sheet.deslocamento() * SheetModelHolder.current().blocksPerMeter();
-                maxDistance = Math.max(0, Math.min(256, Math.round(raw)));
-            }
+        ServerPlayNetworking.send(player, new HoverConfigPayload(computeMovementRadius(player)));
+    }
+
+    /** Raio de movimento (blocos) da ficha do jogador: deslocamento * blocksPerMeter. */
+    public static int computeMovementRadius(ServerPlayer player) {
+        if (player == null) return 0;
+        SheetData sheet = SessionManager.getSheet(player.getUUID());
+        if (sheet == null) {
+            // sem ficha: mantem fallback antigo para nao travar; mestre fica sem limite proprio
+            return SessionManager.isMaster(player) ? 0 : CombatController.AURA_RADIUS;
         }
-        ServerPlayNetworking.send(player, new HoverConfigPayload(maxDistance));
+        float raw = sheet.deslocamento() * SheetModelHolder.current().blocksPerMeter();
+        int r = Math.round(raw);
+        return (r > 0) ? Math.min(256, r) : 0;
     }
 
     /** Envia o estado atual da permissão de quebra de blocos para todos os jogadores. */

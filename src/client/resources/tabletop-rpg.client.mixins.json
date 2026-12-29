@@ -13,6 +13,7 @@
 		"GuiMixin",
 		"EntityTurnMixin",
 		"EntityRendererMixin",
+		"EntityRenderDispatcherMixin",
 		"DownedBodyAlignMixin"
 	],
 	"injectors": {

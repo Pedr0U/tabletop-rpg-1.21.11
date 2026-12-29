@@ -591,7 +591,6 @@
   "message.tabletoprpg.combat.invalid_spell": "§cMagia invalida.",
   "message.tabletoprpg.combat.spell_cast": "§d[Magia] %s usou %s em %s.",
   "message.tabletoprpg.combat.no_pending": "§cNao ha ataque pendente para resolver.",
-  "message.tabletoprpg.combat.pending_expired": "§cEsse ataque pendente expirou.",
   "message.tabletoprpg.combat.hit": "§a[Combate] %s acertou %s! Role o dano.",
   "message.tabletoprpg.combat.roll_damage": "§e%s, role o dano.",
   "message.tabletoprpg.combat.title_crit": "CRIT",
@@ -607,9 +606,14 @@
   "message.tabletoprpg.combat.kind.magic": "ataque magico",
   "message.tabletoprpg.combat.kind.magic_spell": "magia %s",
   "message.tabletoprpg.combat.request": "§6[Combate] %s usou %s em %s. Resultado?",
+  "message.tabletoprpg.combat.mob_request": "\u00a76[Combate] %s atacou %s. Resultado?",
+  "message.tabletoprpg.combat.pending_exists": "\u00a7cJa ha um ataque pendente para decidir.",
   "message.tabletoprpg.combat.button.hit": "ACERTOU",
   "message.tabletoprpg.combat.button.hit_hover": "Marcar como acerto (pede dano)",
   "message.tabletoprpg.combat.button.miss": "ERROU",
   "message.tabletoprpg.combat.button.miss_hover": "Marcar como erro",
+  "message.tabletoprpg.combat.button.cancel": "CANCELAR",
+  "message.tabletoprpg.combat.button.cancel_hover": "Cancelar o ataque sem aplicar efeitos",
+  "message.tabletoprpg.combat.cancel": "\u00a77[Combate] %s cancelou o ataque a %s.",
   "message.tabletoprpg.combat.waiting_master": "§eAguardando o mestre decidir ACERTOU/ERROU..."
 }

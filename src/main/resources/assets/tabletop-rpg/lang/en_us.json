@@ -591,7 +591,6 @@
   "message.tabletoprpg.combat.invalid_spell": "§cInvalid spell.",
   "message.tabletoprpg.combat.spell_cast": "§d[Magic] %s used %s on %s.",
   "message.tabletoprpg.combat.no_pending": "§cNo pending attack to resolve.",
-  "message.tabletoprpg.combat.pending_expired": "§cThat pending attack expired.",
   "message.tabletoprpg.combat.hit": "§a[Combat] %s hit %s! Roll damage.",
   "message.tabletoprpg.combat.roll_damage": "§e%s, roll damage.",
   "message.tabletoprpg.combat.title_crit": "CRIT",
@@ -607,9 +606,14 @@
   "message.tabletoprpg.combat.kind.magic": "a magic attack",
   "message.tabletoprpg.combat.kind.magic_spell": "spell %s",
   "message.tabletoprpg.combat.request": "§6[Combat] %s used %s on %s. Result?",
+  "message.tabletoprpg.combat.mob_request": "\u00a76[Combat] %s attacked %s. Result?",
+  "message.tabletoprpg.combat.pending_exists": "\u00a7cThere is already a pending attack to resolve.",
   "message.tabletoprpg.combat.button.hit": "HIT",
   "message.tabletoprpg.combat.button.hit_hover": "Mark as hit (ask for damage)",
   "message.tabletoprpg.combat.button.miss": "MISS",
   "message.tabletoprpg.combat.button.miss_hover": "Mark as miss",
+  "message.tabletoprpg.combat.button.cancel": "CANCEL",
+  "message.tabletoprpg.combat.button.cancel_hover": "Cancel the attack without effects",
+  "message.tabletoprpg.combat.cancel": "\u00a77[Combat] %s cancelled the attack on %s.",
   "message.tabletoprpg.combat.waiting_master": "§eWaiting for the master to decide HIT/MISS..."
 }

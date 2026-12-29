@@ -174,7 +174,9 @@ public class MasterCommands {
                             .then(Commands.literal("hit")
                                 .executes(ctx -> combatResolve(ctx, true)))
                             .then(Commands.literal("miss")
-                                .executes(ctx -> combatResolve(ctx, false))))))
+                                .executes(ctx -> combatResolve(ctx, false)))
+                            .then(Commands.literal("cancel")
+                                .executes(MasterCommands::combatCancel)))))
 
                 // /rpg openroll <formula>  (só o mestre) -> rolagem pública para todos
                 .then(Commands.literal("openroll")
@@ -460,9 +462,7 @@ public class MasterCommands {
                 CombatActionManager.restoreHotbar(server, prevUuid);
             }
             SessionManager.setActivePlayer(target);
-            // Âncora do jogador ativo: onde ele começou o turno (limite da aura).
-            CombatController.setPlayerAnchor(target);
-            // Cursor da iniciativa: daqui sai o "proximo turno" automatico.
+            // ancora/radius definidos em onTurnGiven() com base na ficha.
             TurnManager.onTurnGiven(target);
             broadcast(ctx, Component.translatable("message.tabletoprpg.turn_granted", name));
             target.sendSystemMessage(Component.translatable("message.tabletoprpg.turn_your_turn"));
@@ -1847,6 +1847,18 @@ public class MasterCommands {
             return 0;
         }
     }
+    private static int combatCancel(CommandContext<CommandSourceStack> ctx) {
+        try {
+            ServerPlayer master = ctx.getSource().getPlayerOrException();
+            String raw = StringArgumentType.getString(ctx, "attacker");
+            UUID attackerUuid = UUID.fromString(raw);
+            return CombatActionHandler.cancelPendingCommand(master, attackerUuid);
+        } catch (Exception e) {
+            ctx.getSource().sendFailure(Component.literal("Combat cancel failed."));
+            return 0;
+        }
+    }
+
     private static int openRoll(CommandContext<CommandSourceStack> ctx, String rawFormula) {
         if (!verifyMasterPermission(ctx)) return 0;
 

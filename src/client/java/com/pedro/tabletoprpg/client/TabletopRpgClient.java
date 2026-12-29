@@ -914,6 +914,12 @@ public class TabletopRpgClient implements ClientModInitializer {
             });
         });
 
+        // Ataque resolvido pelo Mestre: avanco/retorno visual + flash/som no contato.
+        ClientPlayNetworking.registerGlobalReceiver(RpgNetworking.AttackLungePayload.TYPE, (payload, context) -> {
+            context.client().execute(() -> AttackLungeAnimator.start(
+                    payload.attackerEntityId(), payload.targetEntityId(), payload.hit()));
+        });
+
         // Jogador ativo (turno) -> usado pela regra "espectado no turno =
         // mouse do espectador" na câmera 3ª pessoa.
         ClientPlayNetworking.registerGlobalReceiver(RpgNetworking.ActivePlayerPayload.TYPE, (payload, context) -> {
